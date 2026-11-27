@@ -5,10 +5,12 @@ Standalone port of the plotting cells in playgrounds/test_flop_counter.ipynb
 gets its own hatch pattern inside the bubble so the families stay distinguishable
 when printed in grayscale. Marker area scales linearly with wall time.
 
-    python plot_flop_figures.py [--outdir .]
+    python plot_flop_figures.py [--outdir .] [--suffix ""] [--figures flop_count]
+                                [--formats png] [--exclude UNIVERSE++]
 """
 
 import argparse
+import math
 from pathlib import Path
 
 import matplotlib
@@ -120,18 +122,24 @@ def draw_families(ax1, ax2, families, always_line=True):
                     ax.scatter(x, y, s=s * 0.15, color="k", alpha=0.6, zorder=zorder)
 
 
-def style_axes(ax1, ax2, ylabel1, ylim1, ylim2):
+def xlim_for(families, upper=500):
+    """Lower x-limit snaps to the decade below the smallest compute value (TFLOP)."""
+    xmin = min(p[1] / 1000.0 for f in families for p in f["points"])
+    return 10 ** math.floor(math.log10(xmin)), upper
+
+
+def style_axes(ax1, ax2, ylabel1, ylim1, ylim2, xlim=(0.1, 500)):
     for ax, yl, lim in ((ax1, ylabel1, ylim1), (ax2, r"FAD $(\downarrow)$", ylim2)):
         ax.set_ylabel(yl, fontsize=FONT)
         ax.set_xlabel("Compute (TFLOP)", fontsize=FONT)
         ax.set_xscale("log")
         ax.grid(True, linestyle="--", alpha=0.5)
         ax.tick_params(axis="both", which="major", labelsize=FONT)
-        ax.set_xlim(0.1, 500)
+        ax.set_xlim(*xlim)
         ax.set_ylim(*lim)
 
 
-def legend(fig, ax, **kw):
+def legend(fig, ax, marker_size=400, **kw):
     handles, labels = ax.get_legend_handles_labels()
     if "SE-MSB" in labels:
         idx = labels.index("SE-MSB")
@@ -146,12 +154,12 @@ def legend(fig, ax, **kw):
                      handler_map={tuple: HandlerTuple(ndivide=1)}, **kw)
     for h in leg.legend_handles:
         if not isinstance(h, tuple) and hasattr(h, "set_sizes"):
-            h.set_sizes([400])  # larger than the notebook's 200 so the hatch is legible
+            h.set_sizes([marker_size])
     return leg
 
 
-def figure_dataset1():
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(18, 6))
+def figure_dataset1(exclude=()):
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(18, 5.4))
     families = [
         fam("SE-MSB", C_DSB, H_DSB, STYLE, LINE, dsb, dsb_size, dsb_time, ours=True),
         fam("BUDDy", C_BUDDY, H_BUDDY, STYLE, LINE, buddy, buddy_size, buddy_time),
@@ -161,6 +169,7 @@ def figure_dataset1():
         fam("UNIVERSE++", C_UNIVERSE, H_UNIVERSE, STYLE_PAIRED, LINE_PAIRED,
             [universe], [universe_size], [universe_time]),
     ]
+    families = [f for f in families if f["name"] not in exclude]
     draw_families(ax1, ax2, families, always_line=True)
 
     identity = {"color": "gray", "linestyle": "-.", "linewidth": 2, "alpha": 1, "zorder": 1}
@@ -170,13 +179,13 @@ def figure_dataset1():
     ax1.axhline(y=wpe[1], label="WPE", **wpe_style)
     ax2.axhline(y=wpe[0], **wpe_style)
 
-    style_axes(ax1, ax2, r"SISDRi $(\uparrow)$", (-12, 12), (0, 1))
-    legend(fig, ax1, bbox_to_anchor=(0.5, -0.1), ncol=8, fontsize=FONT - 4, columnspacing=0.8)
+    style_axes(ax1, ax2, r"SISDRi $(\uparrow)$", (-12, 12), (0, 1), xlim_for(families))
+    legend(fig, ax1, marker_size=200, bbox_to_anchor=(0.5, -0.16), ncol=8, fontsize=FONT)
     plt.tight_layout(rect=[0, 0, 1, 1])
     return fig
 
 
-def figure_dataset2():
+def figure_dataset2(exclude=()):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(18, 6.2))
     families = [
         fam("SE-MSB", C_DSB, H_DSB, STYLE, LINE, [dsb10_ds2, dsb50_ds2],
@@ -189,8 +198,9 @@ def figure_dataset2():
         fam("UNIVERSE++", C_UNIVERSE, H_UNIVERSE, STYLE_PAIRED, LINE_PAIRED,
             [universe_ds2], [universe_size_ds2], [universe_time_ds2]),
     ]
+    families = [f for f in families if f["name"] not in exclude]
     draw_families(ax1, ax2, families, always_line=False)
-    style_axes(ax1, ax2, r"DNSMOS $(\uparrow)$", (1.0, 5.0), (0, 1.2))
+    style_axes(ax1, ax2, r"DNSMOS $(\uparrow)$", (1.0, 5.0), (0, 1.2), xlim_for(families))
     legend(fig, ax1, bbox_to_anchor=(0.5, -0.05), ncol=5, fontsize=FONT)
     plt.tight_layout(rect=[0, 0.1, 1, 1])
     return fig
@@ -200,12 +210,17 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--outdir", default=".")
     p.add_argument("--suffix", default="_hatched")
+    p.add_argument("--figures", nargs="+", default=["flop_count", "flop_count_chime"],
+                   choices=["flop_count", "flop_count_chime"])
+    p.add_argument("--formats", nargs="+", default=["png", "pdf"])
+    p.add_argument("--exclude", nargs="*", default=[], help="family names to omit, e.g. UNIVERSE++")
     args = p.parse_args()
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
-    for name, make in (("flop_count", figure_dataset1), ("flop_count_chime", figure_dataset2)):
-        fig = make()
-        for ext in ("png", "pdf"):
+    makers = {"flop_count": figure_dataset1, "flop_count_chime": figure_dataset2}
+    for name in args.figures:
+        fig = makers[name](exclude=set(args.exclude))
+        for ext in args.formats:
             path = out / f"{name}{args.suffix}.{ext}"
             fig.savefig(path, bbox_inches="tight", dpi=300)
             print(path)
